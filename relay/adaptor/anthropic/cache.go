@@ -1,6 +1,12 @@
 package anthropic
 
-import "github.com/songquanpeng/one-api/relay/model"
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/songquanpeng/one-api/common/logger"
+	"github.com/songquanpeng/one-api/common/render"
+	"github.com/songquanpeng/one-api/relay/adaptor/openai"
+	"github.com/songquanpeng/one-api/relay/model"
+)
 
 // Prompt caching helpers.
 // https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
@@ -99,4 +105,26 @@ func ConvertUsage(u Usage) model.Usage {
 	}, u.CacheReadInputTokens, u.CacheCreationInputTokens)
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	return usage
+}
+
+// ctxIncludeUsageKey marks requests that asked for stream_options.include_usage.
+const ctxIncludeUsageKey = "anthropic_include_usage"
+
+// writeUsageChunk emits the OpenAI-style final usage chunk (empty choices)
+// so streaming clients receive token and cache counts.
+func writeUsageChunk(c *gin.Context, id, modelName string, created int64, usage model.Usage) {
+	if usage.TotalTokens == 0 {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	chunk := openai.ChatCompletionsStreamResponse{
+		Id:      id,
+		Object:  "chat.completion.chunk",
+		Created: created,
+		Model:   modelName,
+		Choices: []openai.ChatCompletionsStreamResponseChoice{},
+		Usage:   &usage,
+	}
+	if err := render.ObjectData(c, chunk); err != nil {
+		logger.SysError(err.Error())
+	}
 }

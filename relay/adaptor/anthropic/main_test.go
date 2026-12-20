@@ -140,3 +140,85 @@ func TestStreamHandler_UsageWithoutCacheTokensUnchanged(t *testing.T) {
 		t.Fatalf("usage = %+v, want %+v", usage, want)
 	}
 }
+
+const streamUsageBody = "data: " + `{"type":"message_start","message":{"id":"msg_1","model":"claude-x","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":100,"cache_creation_input_tokens":20}}}` + "\n\n" +
+	"data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}` + "\n\n" +
+	"data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}` + "\n\n"
+
+func lastUsageChunk(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "data: {") {
+			continue
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &chunk); err != nil {
+			t.Fatalf("decode chunk: %v", err)
+		}
+		if _, ok := chunk["usage"]; ok {
+			found = chunk
+		}
+	}
+	return found
+}
+
+func TestStreamHandler_EmitsUsageChunkWhenRequested(t *testing.T) {
+	c, w := newTestContext()
+	c.Set(ctxIncludeUsageKey, true)
+	if errResp, _ := StreamHandler(c, newUpstreamResponse(streamUsageBody)); errResp != nil {
+		t.Fatalf("unexpected error: %+v", errResp)
+	}
+	out := w.Body.String()
+	chunk := lastUsageChunk(t, out)
+	if chunk == nil {
+		t.Fatalf("no usage chunk in stream: %s", out)
+	}
+	if choices, _ := chunk["choices"].([]any); len(choices) != 0 {
+		t.Fatalf("usage chunk must have empty choices: %v", chunk["choices"])
+	}
+	u := chunk["usage"].(map[string]any)
+	if u["prompt_tokens"] != float64(130) || u["completion_tokens"] != float64(5) || u["total_tokens"] != float64(135) {
+		t.Fatalf("unexpected usage: %v", u)
+	}
+	if u["cache_read_input_tokens"] != float64(100) || u["cache_creation_input_tokens"] != float64(20) {
+		t.Fatalf("missing cache fields: %v", u)
+	}
+	if d, ok := u["prompt_tokens_details"].(map[string]any); !ok || d["cached_tokens"] != float64(100) {
+		t.Fatalf("missing cached_tokens: %v", u)
+	}
+	if strings.Index(out, `"usage"`) > strings.LastIndex(out, "[DONE]") {
+		t.Fatalf("usage chunk must precede [DONE]: %s", out)
+	}
+}
+
+func TestStreamHandler_NoUsageChunkByDefault(t *testing.T) {
+	c, w := newTestContext()
+	if errResp, _ := StreamHandler(c, newUpstreamResponse(streamUsageBody)); errResp != nil {
+		t.Fatalf("unexpected error: %+v", errResp)
+	}
+	if chunk := lastUsageChunk(t, w.Body.String()); chunk != nil {
+		t.Fatalf("unexpected usage chunk: %v", chunk)
+	}
+}
+
+func TestConvertRequest_RecordsIncludeUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts *model.StreamOptions
+		want bool
+	}{
+		{"requested", &model.StreamOptions{IncludeUsage: true}, true},
+		{"not requested", &model.StreamOptions{}, false},
+		{"no options", nil, false},
+	} {
+		c, _ := newTestContext()
+		req := &model.GeneralOpenAIRequest{Model: "claude-x", Stream: true, StreamOptions: tc.opts}
+		if _, err := (&Adaptor{}).ConvertRequest(c, 0, req); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := c.GetBool(ctxIncludeUsageKey); got != tc.want {
+			t.Fatalf("%s: include usage = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
