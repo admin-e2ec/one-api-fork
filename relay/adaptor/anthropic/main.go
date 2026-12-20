@@ -332,9 +332,12 @@ func StreamHandler(c *gin.Context, resp *http.Response) (*model.ErrorWithStatusC
 		logger.SysError("error reading stream: " + err.Error())
 	}
 
+	usage = withCacheUsage(usage, cacheRead, cacheCreation)
+	if c.GetBool(ctxIncludeUsageKey) {
+		writeUsageChunk(c, id, modelName, createdTime, usage)
+	}
 	render.Done(c)
 
-	usage = withCacheUsage(usage, cacheRead, cacheCreation)
 	err := resp.Body.Close()
 	if err != nil {
 		return openai.ErrorWrapper(err, "close_response_body_failed", http.StatusInternalServerError), nil

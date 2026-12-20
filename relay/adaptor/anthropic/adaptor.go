@@ -47,6 +47,7 @@ func (a *Adaptor) ConvertRequest(c *gin.Context, relayMode int, request *model.G
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
+	c.Set(ctxIncludeUsageKey, request.Stream && request.StreamOptions != nil && request.StreamOptions.IncludeUsage)
 	return ConvertRequest(*request), nil
 }
 
